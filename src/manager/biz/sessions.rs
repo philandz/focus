@@ -9,10 +9,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use chrono::Duration;
 use tonic::Status;
 
+use super::city::{self, Outcome};
 use super::timer::SessionTimes;
 use super::{day_of, db_err, FocusBiz};
-use crate::converters::{fmt_date, session_to_pb};
-use crate::manager::repository::{is_duplicate, SessionRow};
+use crate::converters::{building_to_pb, fmt_date, session_to_pb};
+use crate::manager::repository::{is_duplicate, BuildingRow, NewBuilding, Prefs, SessionRow};
 use crate::manager::validate;
 use crate::pb::service::focus as pb;
 
@@ -40,6 +41,7 @@ pub fn settled(s: &SessionRow, now: i64) -> Option<SessionRow> {
                 return None;
             }
             s.ended_at = end;
+            s.end_reason = "auto".into();
         }
         "paused" => {
             if now - s.paused_at < SessionTimes::STALE_PAUSE_SECONDS {
@@ -47,6 +49,7 @@ pub fn settled(s: &SessionRow, now: i64) -> Option<SessionRow> {
             }
             s.ended_at = s.paused_at;
             s.paused_at = 0;
+            s.end_reason = "stale".into();
         }
         _ => return None,
     }
@@ -85,13 +88,72 @@ pub fn streak(days: &HashSet<chrono::NaiveDate>, today: chrono::NaiveDate) -> i3
 }
 
 impl FocusBiz {
+    /// What a closing session leaves in the city (None when the city is off or nothing is due).
+    async fn building_for(&self, s: &SessionRow) -> Result<Option<NewBuilding>, Status> {
+        if !self.city {
+            return Ok(None);
+        }
+        let elapsed = times(s).elapsed(s.ended_at);
+        let catalog = city::catalog();
+        let group = catalog.group_or_default(&s.group_key);
+        let (key, tier, w, d) = match city::outcome(&s.kind, &s.status, s.planned_minutes, elapsed)
+        {
+            Outcome::Nothing => return Ok(None),
+            Outcome::Ruin => (city::RUIN.to_string(), 0, 1, 1),
+            Outcome::Build => {
+                let total = self
+                    .repo
+                    .total_focus_minutes(&s.org_id, &s.user_id)
+                    .await
+                    .map_err(db_err)?;
+                match city::pick(group, s.planned_minutes, total) {
+                    Some(t) => (t.key.clone(), t.tier, t.width, t.depth),
+                    None => return Ok(None),
+                }
+            }
+        };
+        Ok(Some(NewBuilding {
+            template_key: key,
+            group_key: group.key.clone(),
+            tier,
+            seed: city::seed_of(&s.id),
+            catalog_ver: catalog.version,
+            width: w,
+            depth: d,
+            minutes: (elapsed / 60) as i32,
+            built_at: s.ended_at,
+            day: day_of(s.ended_at),
+        }))
+    }
+
+    /// Stores a session's new state; a closing one leaves its building in the same transaction.
+    async fn persist(&self, s: &SessionRow) -> Result<Option<BuildingRow>, Status> {
+        let nb = if is_open(s) {
+            None
+        } else {
+            self.building_for(s).await?
+        };
+        self.repo
+            .close_session(s, nb.as_ref())
+            .await
+            .map_err(db_err)?
+            .ok_or_else(|| Status::aborted("the session changed meanwhile, reload it"))
+    }
+
     /// Applies [`settled`] and stores it. Returns the session as it is now.
     async fn settle(&self, s: SessionRow) -> Result<SessionRow, Status> {
         match settled(&s, self.now_ts()) {
-            Some(done) => {
-                self.repo.update_open_session(&done).await.map_err(db_err)?;
-                Ok(done)
-            }
+            Some(done) => match self.persist(&done).await {
+                Ok(_) => Ok(done),
+                // Closed by another read in the meantime: what it stored is the truth.
+                Err(e) if e.code() == tonic::Code::Aborted => Ok(self
+                    .repo
+                    .get_session(&done.id)
+                    .await
+                    .map_err(db_err)?
+                    .unwrap_or(done)),
+                Err(e) => Err(e),
+            },
             None => Ok(s),
         }
     }
@@ -110,10 +172,25 @@ impl FocusBiz {
     }
 
     async fn write(&self, s: SessionRow) -> Result<pb::Session, Status> {
-        if !self.repo.update_open_session(&s).await.map_err(db_err)? {
-            return Err(Status::aborted("the session changed meanwhile, reload it"));
+        let built = self.persist(&s).await?;
+        let mut out = session_to_pb(&s, self.now_ts());
+        out.building = built.as_ref().map(building_to_pb);
+        Ok(out)
+    }
+
+    /// A closed session with the building it left, if any.
+    async fn closed_pb(&self, s: &SessionRow) -> Result<pb::Session, Status> {
+        let mut out = session_to_pb(s, self.now_ts());
+        if self.city {
+            out.building = self
+                .repo
+                .building_of_session(&s.id)
+                .await
+                .map_err(db_err)?
+                .as_ref()
+                .map(building_to_pb);
         }
-        Ok(session_to_pb(&s, self.now_ts()))
+        Ok(out)
     }
 
     pub async fn start_session(
@@ -129,6 +206,21 @@ impl FocusBiz {
                     "another session is running: finish or cancel it first",
                 ));
             }
+        }
+        let mut prefs = self.repo.prefs(user_id).await.map_err(db_err)?;
+        let group_key = if f.group_key.is_empty() {
+            prefs.default_group.clone()
+        } else {
+            f.group_key.clone()
+        };
+        let strict = f.strict.unwrap_or(prefs.strict_mode) && f.kind == "focus";
+        // The last group chosen becomes the default.
+        if !f.group_key.is_empty() && f.group_key != prefs.default_group {
+            prefs.default_group = f.group_key.clone();
+            self.repo
+                .save_prefs(user_id, &prefs, self.now_ts())
+                .await
+                .map_err(db_err)?;
         }
         let now = self.now_ts();
         let s = SessionRow {
@@ -146,6 +238,9 @@ impl FocusBiz {
             task_id: f.task_id,
             label: f.label,
             note: String::new(),
+            group_key,
+            strict,
+            end_reason: String::new(),
         };
         self.repo.insert_session(&s).await.map_err(|e| {
             if is_duplicate(&e) {
@@ -214,20 +309,72 @@ impl FocusBiz {
                 self.repo.set_note(&s.id, &note).await.map_err(db_err)?;
                 s.note = note;
             }
-            return Ok(session_to_pb(&s, self.now_ts()));
+            return self.closed_pb(&s).await;
+        }
+        // Focus City: a focus session ends on time (owner's decision: no early finish).
+        if self.city && s.kind == "focus" {
+            return Err(Status::failed_precondition(
+                "focus sessions end on time while the city is on: give up to stop now",
+            ));
         }
         close(&mut s, self.now_ts(), "done");
         s.note = note;
+        s.end_reason = "finished".into();
         self.write(s).await
     }
 
     pub async fn cancel_session(&self, user_id: &str, id: &str) -> Result<pb::Session, Status> {
+        self.give_up(user_id, id, "cancelled").await
+    }
+
+    /// Strict mode: the tab was left. Same as giving up, recorded as "left".
+    pub async fn abandon_session(&self, user_id: &str, id: &str) -> Result<pb::Session, Status> {
+        self.give_up(user_id, id, "left").await
+    }
+
+    /// Ends a session now without finishing it: a focus session leaves a ruin (city on).
+    async fn give_up(&self, user_id: &str, id: &str, reason: &str) -> Result<pb::Session, Status> {
         let mut s = self.own_session(user_id, id).await?;
         if !is_open(&s) {
             return Err(Status::failed_precondition("the session is already over"));
         }
         close(&mut s, self.now_ts(), "cancelled");
+        s.end_reason = reason.into();
         self.write(s).await
+    }
+
+    pub async fn get_prefs(&self, user_id: &str) -> Result<pb::FocusPrefs, Status> {
+        let p = self.repo.prefs(user_id).await.map_err(db_err)?;
+        Ok(pb::FocusPrefs {
+            strict_mode: p.strict_mode,
+            default_group: p.default_group,
+            city_enabled: self.city,
+        })
+    }
+
+    pub async fn update_prefs(
+        &self,
+        user_id: &str,
+        r: pb::UpdatePrefsRequest,
+    ) -> Result<pb::FocusPrefs, Status> {
+        let p = r.prefs.unwrap_or_default();
+        let group = if p.default_group.is_empty() {
+            "home".to_string()
+        } else {
+            p.default_group
+        };
+        if city::catalog().group(&group).is_none() {
+            return Err(Status::invalid_argument("unknown building group"));
+        }
+        let prefs = Prefs {
+            strict_mode: p.strict_mode,
+            default_group: group,
+        };
+        self.repo
+            .save_prefs(user_id, &prefs, self.now_ts())
+            .await
+            .map_err(db_err)?;
+        self.get_prefs(user_id).await
     }
 
     /// The caller's own sessions in the org (a timer is personal; the org only scopes it).
@@ -368,6 +515,9 @@ mod tests {
             task_id: None,
             label: String::new(),
             note: String::new(),
+            group_key: "home".into(),
+            strict: false,
+            end_reason: String::new(),
         }
     }
 

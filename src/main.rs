@@ -21,7 +21,14 @@ async fn main() -> anyhow::Result<()> {
         .await
         .map_err(|e| anyhow::anyhow!("Failed to init repository: {e}"))?;
     let identity = Arc::new(IdentityClient::connect_lazy(&config.identity_grpc_url)?);
-    let biz = Arc::new(FocusBiz::new(repo, identity));
+    let city = matches!(
+        std::env::var("FEATURE_FOCUS_CITY")
+            .unwrap_or_default()
+            .trim(),
+        "1" | "true"
+    );
+    tracing::info!("Focus City {}", if city { "on" } else { "off" });
+    let biz = Arc::new(FocusBiz::new(repo, identity).with_city(city));
 
     let grpc_addr: SocketAddr = format!("{}:{}", config.grpc_host, config.grpc_port).parse()?;
     let grpc_server = tonic::transport::Server::builder()

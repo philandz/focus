@@ -4,6 +4,9 @@
 use chrono::NaiveDate;
 use sqlx::{MySqlPool, Row};
 
+mod city;
+pub use city::{BuildingRow, NewBuilding, Prefs};
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct SessionRow {
     pub id: String,
@@ -20,6 +23,10 @@ pub struct SessionRow {
     pub task_id: Option<String>,
     pub label: String,
     pub note: String,
+    /// Focus City (M6b): what the session builds, strict mode, why it ended.
+    pub group_key: String,
+    pub strict: bool,
+    pub end_reason: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -57,7 +64,7 @@ pub struct DaySum {
 }
 
 const SESSION_COLS: &str = "id, org_id, user_id, kind, planned_minutes, started_at, day, \
-     paused_at, paused_seconds, ended_at, status, task_id, label, note";
+     paused_at, paused_seconds, ended_at, status, task_id, label, note, group_key, strict, end_reason";
 
 const HABIT_COLS: &str = "id, org_id, name, kind, period, target, unit, color, icon, \
      rest_weekdays, archived, created_by, created_at, updated_at";
@@ -81,6 +88,9 @@ fn session_from_row(r: &sqlx::mysql::MySqlRow) -> Result<SessionRow, sqlx::Error
         task_id: r.try_get("task_id")?,
         label: r.try_get("label")?,
         note: r.try_get("note")?,
+        group_key: r.try_get("group_key")?,
+        strict: r.try_get::<bool, _>("strict")?,
+        end_reason: r.try_get("end_reason")?,
     })
 }
 
@@ -144,7 +154,7 @@ impl FocusRepository {
 
     pub async fn insert_session(&self, s: &SessionRow) -> Result<(), sqlx::Error> {
         sqlx::query(&format!(
-            "INSERT INTO focus_sessions ({SESSION_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            "INSERT INTO focus_sessions ({SESSION_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
         ))
         .bind(&s.id)
         .bind(&s.org_id)
@@ -160,6 +170,9 @@ impl FocusRepository {
         .bind(&s.task_id)
         .bind(&s.label)
         .bind(&s.note)
+        .bind(&s.group_key)
+        .bind(s.strict)
+        .bind(&s.end_reason)
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -192,13 +205,14 @@ impl FocusRepository {
     pub async fn update_open_session(&self, s: &SessionRow) -> Result<bool, sqlx::Error> {
         let res = sqlx::query(
             "UPDATE focus_sessions SET paused_at = ?, paused_seconds = ?, ended_at = ?, status = ?, \
-             note = ? WHERE id = ? AND status IN ('running', 'paused')",
+             note = ?, end_reason = ? WHERE id = ? AND status IN ('running', 'paused')",
         )
         .bind(s.paused_at)
         .bind(s.paused_seconds)
         .bind(s.ended_at)
         .bind(&s.status)
         .bind(&s.note)
+        .bind(&s.end_reason)
         .bind(&s.id)
         .execute(&self.pool)
         .await?;

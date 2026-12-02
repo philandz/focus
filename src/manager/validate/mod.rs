@@ -64,6 +64,9 @@ pub fn window(from: &str, to: &str) -> Result<(NaiveDate, NaiveDate), Status> {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct StartFields {
+    pub group_key: String,
+    /// None = the person's setting.
+    pub strict: Option<bool>,
     pub kind: String,
     pub planned_minutes: i32,
     pub task_id: Option<String>,
@@ -90,7 +93,19 @@ pub fn start_input(r: &pb::StartSessionRequest) -> Result<StartFields, Status> {
     if task.len() > 36 {
         return Err(Status::invalid_argument("task_id is too long"));
     }
+    let group = r.group_key.trim();
+    if !group.is_empty() && crate::manager::biz::city::catalog().group(group).is_none() {
+        return Err(Status::invalid_argument("unknown building group"));
+    }
+    let strict = match r.strict {
+        0 => None,
+        1 => Some(true),
+        2 => Some(false),
+        _ => return Err(Status::invalid_argument("strict is 0, 1 or 2")),
+    };
     Ok(StartFields {
+        group_key: group.to_string(),
+        strict,
         kind: kind.to_string(),
         planned_minutes: r.planned_minutes,
         task_id: (!task.is_empty()).then(|| task.to_string()),
@@ -285,6 +300,23 @@ mod tests {
             (s.kind.as_str(), s.label.as_str(), s.task_id),
             ("focus", "viết", None)
         );
+        assert!(start_input(&pb::StartSessionRequest {
+            group_key: "castle".into(),
+            ..r.clone()
+        })
+        .is_err());
+        assert!(start_input(&pb::StartSessionRequest {
+            strict: 3,
+            ..r.clone()
+        })
+        .is_err());
+        let g = start_input(&pb::StartSessionRequest {
+            group_key: "nature".into(),
+            strict: 1,
+            ..r.clone()
+        })
+        .unwrap();
+        assert_eq!((g.group_key.as_str(), g.strict), ("nature", Some(true)));
         assert!(start_input(&pb::StartSessionRequest {
             planned_minutes: 0,
             ..r.clone()

@@ -3,7 +3,7 @@
 use chrono::NaiveDate;
 
 use crate::manager::biz::timer::SessionTimes;
-use crate::manager::repository::{CheckinRow, HabitRow, SessionRow};
+use crate::manager::repository::{BuildingRow, CheckinRow, HabitRow, SessionRow};
 use crate::pb::service::focus as pb;
 
 pub fn fmt_date(d: NaiveDate) -> String {
@@ -35,6 +35,32 @@ pub fn session_to_pb(s: &SessionRow, now: i64) -> pb::Session {
         elapsed_seconds: t.elapsed(now),
         remaining_seconds: t.remaining(now),
         server_now: now,
+        group_key: s.group_key.clone(),
+        strict: s.strict,
+        end_reason: s.end_reason.clone(),
+        building: None,
+    }
+}
+
+pub fn building_to_pb(b: &BuildingRow) -> pb::Building {
+    pb::Building {
+        id: b.id.clone(),
+        org_id: b.org_id.clone(),
+        user_id: b.user_id.clone(),
+        session_id: b.session_id.clone().unwrap_or_default(),
+        template_key: b.template_key.clone(),
+        group_key: b.group_key.clone(),
+        tier: b.tier,
+        seed: b.seed,
+        x: b.x,
+        y: b.y,
+        width: b.width,
+        depth: b.depth,
+        minutes: b.minutes,
+        built_at: b.built_at,
+        date: fmt_date(b.day),
+        label: b.label.clone(),
+        task_id: b.task_id.clone(),
     }
 }
 

@@ -155,4 +155,72 @@ impl FocusService for FocusHandler {
             self.biz.habit_history(&user, r.into_inner()).await?,
         ))
     }
+
+    async fn abandon_session(
+        &self,
+        r: Request<pb::SessionIdRequest>,
+    ) -> Result<Response<pb::Session>, Status> {
+        let user = user_id_from_metadata(r.metadata())?;
+        Ok(Response::new(
+            self.biz.abandon_session(&user, &r.into_inner().id).await?,
+        ))
+    }
+
+    async fn get_catalog(
+        &self,
+        r: Request<pb::GetCatalogRequest>,
+    ) -> Result<Response<pb::GetCatalogResponse>, Status> {
+        let user = user_id_from_metadata(r.metadata())?;
+        Ok(Response::new(
+            self.biz.get_catalog(&user, r.into_inner()).await?,
+        ))
+    }
+
+    async fn get_city(
+        &self,
+        r: Request<pb::GetCityRequest>,
+    ) -> Result<Response<pb::GetCityResponse>, Status> {
+        let user = user_id_from_metadata(r.metadata())?;
+        Ok(Response::new(
+            self.biz.get_city(&user, r.into_inner()).await?,
+        ))
+    }
+
+    async fn move_building(
+        &self,
+        r: Request<pb::MoveBuildingRequest>,
+    ) -> Result<Response<pb::Building>, Status> {
+        let user = user_id_from_metadata(r.metadata())?;
+        Ok(Response::new(
+            self.biz.move_building(&user, r.into_inner()).await?,
+        ))
+    }
+
+    async fn clear_ruin(
+        &self,
+        r: Request<pb::ClearRuinRequest>,
+    ) -> Result<Response<pb::ClearRuinResponse>, Status> {
+        let user = user_id_from_metadata(r.metadata())?;
+        Ok(Response::new(
+            self.biz.clear_ruin(&user, &r.into_inner().id).await?,
+        ))
+    }
+
+    async fn get_prefs(
+        &self,
+        r: Request<pb::GetPrefsRequest>,
+    ) -> Result<Response<pb::FocusPrefs>, Status> {
+        let user = user_id_from_metadata(r.metadata())?;
+        Ok(Response::new(self.biz.get_prefs(&user).await?))
+    }
+
+    async fn update_prefs(
+        &self,
+        r: Request<pb::UpdatePrefsRequest>,
+    ) -> Result<Response<pb::FocusPrefs>, Status> {
+        let user = user_id_from_metadata(r.metadata())?;
+        Ok(Response::new(
+            self.biz.update_prefs(&user, r.into_inner()).await?,
+        ))
+    }
 }

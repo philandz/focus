@@ -64,6 +64,10 @@ static MIGRATED: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
 
 /// "Now" starts at 2026-12-02 09:00 in Vietnam (02:00 UTC).
 async fn setup() -> Option<Ctx> {
+    setup_with(false).await
+}
+
+async fn setup_with(city: bool) -> Option<Ctx> {
     let Ok(url) = std::env::var("DATABASE_URL") else {
         eprintln!("DATABASE_URL not set: skipping focus integration tests");
         return None;
@@ -85,10 +89,12 @@ async fn setup() -> Option<Ctx> {
             .timestamp(),
     ));
     let clock_now = now.clone();
-    let biz = FocusBiz::new(repo, orgs.clone()).with_clock(Arc::new(move || {
-        Utc.timestamp_opt(clock_now.load(Ordering::SeqCst), 0)
-            .unwrap()
-    }));
+    let biz = FocusBiz::new(repo, orgs.clone())
+        .with_clock(Arc::new(move || {
+            Utc.timestamp_opt(clock_now.load(Ordering::SeqCst), 0)
+                .unwrap()
+        }))
+        .with_city(city);
     Some(Ctx {
         biz,
         orgs,
@@ -105,8 +111,8 @@ fn start(org: &str, minutes: i32, label: &str) -> pb::StartSessionRequest {
         org_id: org.into(),
         kind: "focus".into(),
         planned_minutes: minutes,
-        task_id: String::new(),
         label: label.into(),
+        ..Default::default()
     }
 }
 
@@ -497,4 +503,316 @@ async fn habits_and_streaks() {
             .code(),
         Code::NotFound
     );
+}
+
+#[tokio::test]
+async fn city_builds_on_full_sessions_and_ruins_on_giving_up() {
+    let Some(c) = setup_with(true).await else {
+        return;
+    };
+    let city = |c: &Ctx| pb::GetCityRequest {
+        org_id: c.org.clone(),
+        ..Default::default()
+    };
+
+    // A full 25 minutes: a townhouse at the centre.
+    let s = c
+        .biz
+        .start_session(
+            &c.member,
+            pb::StartSessionRequest {
+                group_key: "home".into(),
+                ..start(&c.org, 25, "Báo cáo")
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(s.group_key, "home");
+    // No early finish while the city is on.
+    c.now.fetch_add(600, Ordering::SeqCst);
+    let e = c
+        .biz
+        .finish_session(
+            &c.member,
+            pb::FinishSessionRequest {
+                id: s.id.clone(),
+                note: String::new(),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Code::FailedPrecondition);
+    // The tab closes; the next read finishes it on time and builds once.
+    c.now.fetch_add(5_000, Ordering::SeqCst);
+    assert!(c
+        .biz
+        .current_session(&c.member)
+        .await
+        .unwrap()
+        .session
+        .is_none());
+    assert!(c
+        .biz
+        .current_session(&c.member)
+        .await
+        .unwrap()
+        .session
+        .is_none());
+    let got = c.biz.get_city(&c.member, city(&c)).await.unwrap();
+    assert_eq!((got.count, got.ruins, got.minutes), (1, 0, 25));
+    let b = &got.buildings[0];
+    assert_eq!(
+        (b.template_key.as_str(), b.x, b.y, b.label.as_str()),
+        ("townhouse", 0, 0, "Báo cáo")
+    );
+    // The note can still be added; the answer carries the building.
+    let f = c
+        .biz
+        .finish_session(
+            &c.member,
+            pb::FinishSessionRequest {
+                id: s.id.clone(),
+                note: "xong".into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(f.building.unwrap().id, b.id);
+    assert_eq!(f.end_reason, "auto");
+
+    // The default group is remembered; giving up after the grace minute leaves a ruin.
+    let s2 = c
+        .biz
+        .start_session(
+            &c.member,
+            pb::StartSessionRequest {
+                group_key: "nature".into(),
+                ..start(&c.org, 50, "")
+            },
+        )
+        .await
+        .unwrap();
+    c.now.fetch_add(120, Ordering::SeqCst);
+    let given = c.biz.cancel_session(&c.member, &s2.id).await.unwrap();
+    let ruin = given.building.unwrap();
+    assert_eq!(
+        (
+            ruin.template_key.as_str(),
+            ruin.tier,
+            ruin.group_key.as_str()
+        ),
+        ("ruin", 0, "nature")
+    );
+    assert_ne!((ruin.x, ruin.y), (0, 0));
+    assert_eq!(
+        c.biz.get_prefs(&c.member).await.unwrap().default_group,
+        "nature"
+    );
+
+    // Within the grace minute: nothing. Strict mode: leaving the tab gives up as "left".
+    let s3 = c
+        .biz
+        .start_session(
+            &c.member,
+            pb::StartSessionRequest {
+                strict: 1,
+                ..start(&c.org, 25, "")
+            },
+        )
+        .await
+        .unwrap();
+    assert!(s3.strict);
+    assert_eq!(s3.group_key, "nature", "the remembered default");
+    c.now.fetch_add(30, Ordering::SeqCst);
+    let left = c.biz.abandon_session(&c.member, &s3.id).await.unwrap();
+    assert_eq!(left.end_reason, "left");
+    assert!(left.building.is_none());
+
+    // Breaks build nothing and may end early.
+    let br = c
+        .biz
+        .start_session(
+            &c.member,
+            pb::StartSessionRequest {
+                kind: "short_break".into(),
+                ..start(&c.org, 5, "")
+            },
+        )
+        .await
+        .unwrap();
+    c.now.fetch_add(60, Ordering::SeqCst);
+    let fb = c
+        .biz
+        .finish_session(
+            &c.member,
+            pb::FinishSessionRequest {
+                id: br.id,
+                note: String::new(),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(fb.building.is_none());
+
+    // Big buildings need hours first: 120 minutes now still makes an apartment.
+    let big = c
+        .biz
+        .start_session(
+            &c.member,
+            pb::StartSessionRequest {
+                group_key: "home".into(),
+                ..start(&c.org, 120, "")
+            },
+        )
+        .await
+        .unwrap();
+    c.now.fetch_add(120 * 60, Ordering::SeqCst);
+    c.biz.current_session(&c.member).await.unwrap();
+    let got = c.biz.get_city(&c.member, city(&c)).await.unwrap();
+    assert_eq!((got.count, got.ruins), (2, 1));
+    let apt = got
+        .buildings
+        .iter()
+        .find(|x| x.session_id == big.id)
+        .unwrap();
+    assert_eq!(apt.template_key, "apartment");
+    let cat = c
+        .biz
+        .get_catalog(
+            &c.member,
+            pb::GetCatalogRequest {
+                org_id: c.org.clone(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(cat.total_minutes, 145, "25 + 120: breaks don't count");
+    assert!(cat.templates.iter().any(|t| t.key == "hut" && t.unlocked));
+    assert!(cat
+        .templates
+        .iter()
+        .any(|t| t.key == "skyscraper" && !t.unlocked));
+
+    // Moving: onto a free lot yes, onto a taken one or across a road no. Ruins clear, buildings don't.
+    let e = c
+        .biz
+        .move_building(
+            &c.member,
+            pb::MoveBuildingRequest {
+                id: apt.id.clone(),
+                x: 0,
+                y: 0,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Code::FailedPrecondition);
+    let moved = c
+        .biz
+        .move_building(
+            &c.member,
+            pb::MoveBuildingRequest {
+                id: apt.id.clone(),
+                x: 4,
+                y: 4,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!((moved.x, moved.y), (4, 4));
+    let e = c
+        .biz
+        .move_building(
+            &c.owner,
+            pb::MoveBuildingRequest {
+                id: apt.id.clone(),
+                x: 5,
+                y: 5,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Code::NotFound, "only its owner moves it");
+    assert_eq!(
+        c.biz
+            .clear_ruin(&c.member, &apt.id)
+            .await
+            .unwrap_err()
+            .code(),
+        Code::FailedPrecondition
+    );
+    assert!(c.biz.clear_ruin(&c.member, &ruin.id).await.unwrap().cleared);
+    let got = c.biz.get_city(&c.member, city(&c)).await.unwrap();
+    assert_eq!(got.ruins, 0);
+
+    // Other members can look; a window filters by build date; outsiders can't.
+    let theirs = c
+        .biz
+        .get_city(
+            &c.owner,
+            pb::GetCityRequest {
+                user_id: c.member.clone(),
+                ..city(&c)
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(theirs.count, 2);
+    let none = c
+        .biz
+        .get_city(
+            &c.member,
+            pb::GetCityRequest {
+                from: "2026-11-01".into(),
+                to: "2026-11-30".into(),
+                ..city(&c)
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(none.buildings.len(), 0);
+    assert_eq!(
+        c.biz
+            .get_city(&c.outsider, city(&c))
+            .await
+            .unwrap_err()
+            .code(),
+        Code::NotFound
+    );
+}
+
+#[tokio::test]
+async fn city_off_keeps_the_old_rules() {
+    let Some(c) = setup().await else { return };
+    let s = c
+        .biz
+        .start_session(&c.member, start(&c.org, 25, ""))
+        .await
+        .unwrap();
+    c.now.fetch_add(15 * 60, Ordering::SeqCst);
+    let f = c
+        .biz
+        .finish_session(
+            &c.member,
+            pb::FinishSessionRequest {
+                id: s.id,
+                note: String::new(),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(f.building.is_none());
+    assert!(!c.biz.get_prefs(&c.member).await.unwrap().city_enabled);
+    let e = c
+        .biz
+        .get_city(
+            &c.member,
+            pb::GetCityRequest {
+                org_id: c.org.clone(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Code::FailedPrecondition);
 }

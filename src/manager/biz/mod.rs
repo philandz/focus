@@ -1,5 +1,7 @@
 //! Business rules of the focus service.
 
+pub mod city;
+pub mod city_ops;
 pub mod habits;
 pub mod sessions;
 pub mod timer;
@@ -22,6 +24,8 @@ pub struct FocusBiz {
     pub(crate) repo: FocusRepository,
     pub(crate) orgs: Arc<dyn OrgDirectory>,
     pub(crate) clock: Clock,
+    /// Focus City (M6b, `FEATURE_FOCUS_CITY`): sessions build; no early finish for focus.
+    pub(crate) city: bool,
 }
 
 /// The caller inside one org (ADR-0001 §8).
@@ -59,7 +63,14 @@ impl FocusBiz {
             repo,
             orgs,
             clock: Arc::new(Utc::now),
+            city: false,
         }
+    }
+
+    /// Turns Focus City on (see `FEATURE_FOCUS_CITY`).
+    pub fn with_city(mut self, on: bool) -> Self {
+        self.city = on;
+        self
     }
 
     /// For tests: a controlled "now".
