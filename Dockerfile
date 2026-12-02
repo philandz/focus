@@ -12,6 +12,7 @@ COPY Cargo.toml Cargo.lock ./
 COPY build.rs ./
 COPY src ./src
 COPY migrations ./migrations
+COPY catalog ./catalog
 COPY protobuf ./protobuf
 COPY libs ./libs
 
@@ -25,6 +26,7 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /app/target/release/focus /usr/local/bin/focus
+COPY --from=builder /app/target/release/backfill_city /usr/local/bin/backfill_city
 COPY --from=builder /app/migrations /app/migrations
 
 EXPOSE 9111 50111
