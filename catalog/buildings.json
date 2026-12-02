@@ -1,0 +1,270 @@
+{
+  "version": 1,
+  "groups": [
+    {
+      "key": "home",
+      "tiers": [
+        {
+          "key": "hut",
+          "tier": 1,
+          "min_minutes": 10,
+          "width": 1,
+          "depth": 1,
+          "unlock_minutes": 0
+        },
+        {
+          "key": "townhouse",
+          "tier": 2,
+          "min_minutes": 25,
+          "width": 1,
+          "depth": 1,
+          "unlock_minutes": 0
+        },
+        {
+          "key": "apartment",
+          "tier": 3,
+          "min_minutes": 45,
+          "width": 1,
+          "depth": 1,
+          "unlock_minutes": 0
+        },
+        {
+          "key": "condo",
+          "tier": 4,
+          "min_minutes": 60,
+          "width": 2,
+          "depth": 1,
+          "unlock_minutes": 600
+        },
+        {
+          "key": "tower",
+          "tier": 5,
+          "min_minutes": 90,
+          "width": 2,
+          "depth": 2,
+          "unlock_minutes": 1800
+        },
+        {
+          "key": "skyscraper",
+          "tier": 6,
+          "min_minutes": 120,
+          "width": 2,
+          "depth": 2,
+          "unlock_minutes": 6000
+        }
+      ]
+    },
+    {
+      "key": "learning",
+      "tiers": [
+        {
+          "key": "bookstall",
+          "tier": 1,
+          "min_minutes": 10,
+          "width": 1,
+          "depth": 1,
+          "unlock_minutes": 0
+        },
+        {
+          "key": "bookshop",
+          "tier": 2,
+          "min_minutes": 25,
+          "width": 1,
+          "depth": 1,
+          "unlock_minutes": 0
+        },
+        {
+          "key": "kindergarten",
+          "tier": 3,
+          "min_minutes": 45,
+          "width": 1,
+          "depth": 1,
+          "unlock_minutes": 120
+        },
+        {
+          "key": "school",
+          "tier": 4,
+          "min_minutes": 60,
+          "width": 2,
+          "depth": 1,
+          "unlock_minutes": 600
+        },
+        {
+          "key": "library",
+          "tier": 5,
+          "min_minutes": 90,
+          "width": 2,
+          "depth": 2,
+          "unlock_minutes": 2400
+        },
+        {
+          "key": "university",
+          "tier": 6,
+          "min_minutes": 120,
+          "width": 2,
+          "depth": 2,
+          "unlock_minutes": 9000
+        }
+      ]
+    },
+    {
+      "key": "health",
+      "tiers": [
+        {
+          "key": "pharmacy",
+          "tier": 1,
+          "min_minutes": 10,
+          "width": 1,
+          "depth": 1,
+          "unlock_minutes": 0
+        },
+        {
+          "key": "clinic",
+          "tier": 2,
+          "min_minutes": 25,
+          "width": 1,
+          "depth": 1,
+          "unlock_minutes": 0
+        },
+        {
+          "key": "health_center",
+          "tier": 3,
+          "min_minutes": 45,
+          "width": 1,
+          "depth": 1,
+          "unlock_minutes": 300
+        },
+        {
+          "key": "hospital",
+          "tier": 4,
+          "min_minutes": 60,
+          "width": 2,
+          "depth": 1,
+          "unlock_minutes": 1200
+        },
+        {
+          "key": "medical_center",
+          "tier": 5,
+          "min_minutes": 90,
+          "width": 2,
+          "depth": 2,
+          "unlock_minutes": 3000
+        },
+        {
+          "key": "research_institute",
+          "tier": 6,
+          "min_minutes": 120,
+          "width": 2,
+          "depth": 2,
+          "unlock_minutes": 12000
+        }
+      ]
+    },
+    {
+      "key": "culture",
+      "tiers": [
+        {
+          "key": "food_cart",
+          "tier": 1,
+          "min_minutes": 10,
+          "width": 1,
+          "depth": 1,
+          "unlock_minutes": 0
+        },
+        {
+          "key": "cafe",
+          "tier": 2,
+          "min_minutes": 25,
+          "width": 1,
+          "depth": 1,
+          "unlock_minutes": 0
+        },
+        {
+          "key": "market",
+          "tier": 3,
+          "min_minutes": 45,
+          "width": 1,
+          "depth": 1,
+          "unlock_minutes": 300
+        },
+        {
+          "key": "cinema",
+          "tier": 4,
+          "min_minutes": 60,
+          "width": 2,
+          "depth": 1,
+          "unlock_minutes": 1200
+        },
+        {
+          "key": "theatre",
+          "tier": 5,
+          "min_minutes": 90,
+          "width": 2,
+          "depth": 2,
+          "unlock_minutes": 3600
+        },
+        {
+          "key": "stadium",
+          "tier": 6,
+          "min_minutes": 120,
+          "width": 2,
+          "depth": 2,
+          "unlock_minutes": 12000
+        }
+      ]
+    },
+    {
+      "key": "nature",
+      "tiers": [
+        {
+          "key": "big_tree",
+          "tier": 1,
+          "min_minutes": 10,
+          "width": 1,
+          "depth": 1,
+          "unlock_minutes": 0
+        },
+        {
+          "key": "flower_garden",
+          "tier": 2,
+          "min_minutes": 25,
+          "width": 1,
+          "depth": 1,
+          "unlock_minutes": 0
+        },
+        {
+          "key": "pond",
+          "tier": 3,
+          "min_minutes": 45,
+          "width": 1,
+          "depth": 1,
+          "unlock_minutes": 180
+        },
+        {
+          "key": "park",
+          "tier": 4,
+          "min_minutes": 60,
+          "width": 2,
+          "depth": 1,
+          "unlock_minutes": 900
+        },
+        {
+          "key": "botanical_garden",
+          "tier": 5,
+          "min_minutes": 90,
+          "width": 2,
+          "depth": 2,
+          "unlock_minutes": 3000
+        },
+        {
+          "key": "lake_park",
+          "tier": 6,
+          "min_minutes": 120,
+          "width": 2,
+          "depth": 2,
+          "unlock_minutes": 9000
+        }
+      ]
+    }
+  ]
+}
