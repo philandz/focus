@@ -123,7 +123,7 @@ impl FocusRepository {
             let mut tx = self.pool().begin().await?;
             let res = sqlx::query(
                 "UPDATE focus_sessions SET paused_at = ?, paused_seconds = ?, ended_at = ?, status = ?, \
-                 note = ?, end_reason = ? WHERE id = ? AND status IN ('running', 'paused')",
+                 note = ?, end_reason = ?, pauses = ?, seen = ? WHERE id = ? AND status IN ('running', 'paused')",
             )
             .bind(s.paused_at)
             .bind(s.paused_seconds)
@@ -131,6 +131,8 @@ impl FocusRepository {
             .bind(&s.status)
             .bind(&s.note)
             .bind(&s.end_reason)
+            .bind(s.pauses)
+            .bind(s.seen)
             .bind(&s.id)
             .execute(&mut *tx)
             .await?;

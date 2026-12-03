@@ -27,6 +27,10 @@ pub struct SessionRow {
     pub group_key: String,
     pub strict: bool,
     pub end_reason: String,
+    /// Pauses taken (the city allows one per focus session).
+    pub pauses: i32,
+    /// False while the owner hasn't seen how a focus session ended.
+    pub seen: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -64,7 +68,7 @@ pub struct DaySum {
 }
 
 const SESSION_COLS: &str = "id, org_id, user_id, kind, planned_minutes, started_at, day, \
-     paused_at, paused_seconds, ended_at, status, task_id, label, note, group_key, strict, end_reason";
+     paused_at, paused_seconds, ended_at, status, task_id, label, note, group_key, strict, end_reason, pauses, seen";
 
 const HABIT_COLS: &str = "id, org_id, name, kind, period, target, unit, color, icon, \
      rest_weekdays, archived, created_by, created_at, updated_at";
@@ -91,6 +95,8 @@ fn session_from_row(r: &sqlx::mysql::MySqlRow) -> Result<SessionRow, sqlx::Error
         group_key: r.try_get("group_key")?,
         strict: r.try_get::<bool, _>("strict")?,
         end_reason: r.try_get("end_reason")?,
+        pauses: r.try_get("pauses")?,
+        seen: r.try_get::<bool, _>("seen")?,
     })
 }
 
@@ -154,7 +160,7 @@ impl FocusRepository {
 
     pub async fn insert_session(&self, s: &SessionRow) -> Result<(), sqlx::Error> {
         sqlx::query(&format!(
-            "INSERT INTO focus_sessions ({SESSION_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            "INSERT INTO focus_sessions ({SESSION_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
         ))
         .bind(&s.id)
         .bind(&s.org_id)
@@ -173,6 +179,8 @@ impl FocusRepository {
         .bind(&s.group_key)
         .bind(s.strict)
         .bind(&s.end_reason)
+        .bind(s.pauses)
+        .bind(s.seen)
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -205,7 +213,7 @@ impl FocusRepository {
     pub async fn update_open_session(&self, s: &SessionRow) -> Result<bool, sqlx::Error> {
         let res = sqlx::query(
             "UPDATE focus_sessions SET paused_at = ?, paused_seconds = ?, ended_at = ?, status = ?, \
-             note = ?, end_reason = ? WHERE id = ? AND status IN ('running', 'paused')",
+             note = ?, end_reason = ?, pauses = ?, seen = ? WHERE id = ? AND status IN ('running', 'paused')",
         )
         .bind(s.paused_at)
         .bind(s.paused_seconds)
@@ -213,10 +221,44 @@ impl FocusRepository {
         .bind(&s.status)
         .bind(&s.note)
         .bind(&s.end_reason)
+        .bind(s.pauses)
+        .bind(s.seen)
         .bind(&s.id)
         .execute(&self.pool)
         .await?;
         Ok(res.rows_affected() == 1)
+    }
+
+    /// The user's latest focus session that closed after `since` and that they haven't seen.
+    pub async fn unseen_session(
+        &self,
+        user_id: &str,
+        since: i64,
+    ) -> Result<Option<SessionRow>, sqlx::Error> {
+        sqlx::query(&format!(
+            "SELECT {SESSION_COLS} FROM focus_sessions WHERE user_id = ? AND seen = 0 \
+             AND kind = 'focus' AND status IN ('done', 'cancelled') AND ended_at >= ? \
+             ORDER BY ended_at DESC LIMIT 1"
+        ))
+        .bind(user_id)
+        .bind(since)
+        .fetch_optional(&self.pool)
+        .await?
+        .map(|r| session_from_row(&r))
+        .transpose()
+    }
+
+    /// Marks a closed session, and any older unseen ones of the same person, as seen.
+    pub async fn mark_seen(&self, user_id: &str, ended_at: i64) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "UPDATE focus_sessions SET seen = 1 WHERE user_id = ? AND seen = 0 \
+             AND status IN ('done', 'cancelled') AND ended_at <= ?",
+        )
+        .bind(user_id)
+        .bind(ended_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     /// The note of a closed session.

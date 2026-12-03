@@ -2,7 +2,11 @@
 //!
 //! The timer lives on the server: clients only display it. A session left running past its
 //! planned length is closed as done at that length on the next read (the tab may be gone), and a
-//! pause left for 12 hours is closed at the moment it was paused.
+//! pause left for 12 hours is closed at the moment it was paused. With the city on, a focus
+//! session gets one pause of at most five minutes; then it resumes by itself.
+//!
+//! A focus session that ends without its owner watching (it ran out on another page or device,
+//! or strict mode gave it up) stays "unseen" until the app shows them how it ended.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -31,14 +35,24 @@ pub fn is_open(s: &SessionRow) -> bool {
     s.status == "running" || s.status == "paused"
 }
 
-/// The state an open session should be in at `now`, when it has to close by itself.
-pub fn settled(s: &SessionRow, now: i64) -> Option<SessionRow> {
+/// The state an open session should be in at `now`, when it has to change by itself: a pause
+/// over `max_pause` seconds resumes, and a session past its planned length closes.
+pub fn settled(s: &SessionRow, now: i64, max_pause: Option<i64>) -> Option<SessionRow> {
     let mut s = s.clone();
+    let mut resumed = false;
+    if let Some(max) = max_pause {
+        if s.status == "paused" && now - s.paused_at >= max {
+            s.paused_seconds += max;
+            s.paused_at = 0;
+            s.status = "running".into();
+            resumed = true;
+        }
+    }
     match s.status.as_str() {
         "running" => {
             let end = times(&s).natural_end()?;
             if now < end {
-                return None;
+                return resumed.then_some(s);
             }
             s.ended_at = end;
             s.end_reason = "auto".into();
@@ -88,6 +102,15 @@ pub fn streak(days: &HashSet<chrono::NaiveDate>, today: chrono::NaiveDate) -> i3
 }
 
 impl FocusBiz {
+    /// The city's pause limit applies to this session.
+    fn limited(&self, s: &SessionRow) -> bool {
+        self.city && s.kind == "focus"
+    }
+
+    fn to_pb(&self, s: &SessionRow) -> pb::Session {
+        session_to_pb(s, self.now_ts(), self.limited(s))
+    }
+
     /// What a closing session leaves in the city (None when the city is off or nothing is due).
     async fn building_for(&self, s: &SessionRow) -> Result<Option<NewBuilding>, Status> {
         if !self.city {
@@ -142,7 +165,8 @@ impl FocusBiz {
 
     /// Applies [`settled`] and stores it. Returns the session as it is now.
     async fn settle(&self, s: SessionRow) -> Result<SessionRow, Status> {
-        match settled(&s, self.now_ts()) {
+        let max_pause = self.limited(&s).then_some(city::MAX_PAUSE_SECONDS);
+        match settled(&s, self.now_ts(), max_pause) {
             Some(done) => match self.persist(&done).await {
                 Ok(_) => Ok(done),
                 // Closed by another read in the meantime: what it stored is the truth.
@@ -173,14 +197,14 @@ impl FocusBiz {
 
     async fn write(&self, s: SessionRow) -> Result<pb::Session, Status> {
         let built = self.persist(&s).await?;
-        let mut out = session_to_pb(&s, self.now_ts());
+        let mut out = self.to_pb(&s);
         out.building = built.as_ref().map(building_to_pb);
         Ok(out)
     }
 
     /// A closed session with the building it left, if any.
     async fn closed_pb(&self, s: &SessionRow) -> Result<pb::Session, Status> {
-        let mut out = session_to_pb(s, self.now_ts());
+        let mut out = self.to_pb(s);
         if self.city {
             out.building = self
                 .repo
@@ -223,6 +247,8 @@ impl FocusBiz {
                 .map_err(db_err)?;
         }
         let now = self.now_ts();
+        // Only focus sessions report how they ended.
+        let seen = f.kind != "focus";
         let s = SessionRow {
             id: uuid::Uuid::new_v4().to_string(),
             org_id: scope.org_id,
@@ -241,6 +267,8 @@ impl FocusBiz {
             group_key,
             strict,
             end_reason: String::new(),
+            pauses: 0,
+            seen,
         };
         self.repo.insert_session(&s).await.map_err(|e| {
             if is_duplicate(&e) {
@@ -249,7 +277,7 @@ impl FocusBiz {
                 db_err(e)
             }
         })?;
-        Ok(session_to_pb(&s, now))
+        Ok(self.to_pb(&s))
     }
 
     pub async fn current_session(
@@ -262,7 +290,7 @@ impl FocusBiz {
             None => None,
         };
         Ok(pb::CurrentSessionResponse {
-            session: session.map(|s| session_to_pb(&s, now)),
+            session: session.map(|s| self.to_pb(&s)),
             server_now: now,
         })
     }
@@ -270,10 +298,16 @@ impl FocusBiz {
     pub async fn pause_session(&self, user_id: &str, id: &str) -> Result<pb::Session, Status> {
         let mut s = self.own_session(user_id, id).await?;
         match s.status.as_str() {
-            "paused" => return Ok(session_to_pb(&s, self.now_ts())),
+            "paused" => return Ok(self.to_pb(&s)),
             "running" => {}
             _ => return Err(Status::failed_precondition("the session is already over")),
         }
+        if self.limited(&s) && s.pauses >= city::MAX_PAUSES {
+            return Err(Status::failed_precondition(
+                "this focus session has used its pause: keep going or give up",
+            ));
+        }
+        s.pauses += 1;
         s.paused_at = self.now_ts();
         s.status = "paused".into();
         self.write(s).await
@@ -282,7 +316,7 @@ impl FocusBiz {
     pub async fn resume_session(&self, user_id: &str, id: &str) -> Result<pb::Session, Status> {
         let mut s = self.own_session(user_id, id).await?;
         match s.status.as_str() {
-            "running" => return Ok(session_to_pb(&s, self.now_ts())),
+            "running" => return Ok(self.to_pb(&s)),
             "paused" => {}
             _ => return Err(Status::failed_precondition("the session is already over")),
         }
@@ -320,6 +354,7 @@ impl FocusBiz {
         close(&mut s, self.now_ts(), "done");
         s.note = note;
         s.end_reason = "finished".into();
+        s.seen = true;
         self.write(s).await
     }
 
@@ -340,7 +375,45 @@ impl FocusBiz {
         }
         close(&mut s, self.now_ts(), "cancelled");
         s.end_reason = reason.into();
+        // Giving up by hand is seen as it happens; a ruin left by strict mode is shown on return.
+        s.seen = reason != "left" || self.building_for(&s).await?.is_none();
         self.write(s).await
+    }
+
+    /// The caller's latest focus session from the last day that ended unseen, with what it left.
+    /// Settles the open session first, so one that just ran out is found.
+    pub async fn unseen_session(&self, user_id: &str) -> Result<pb::UnseenSessionResponse, Status> {
+        if let Some(open) = self.repo.open_session(user_id).await.map_err(db_err)? {
+            self.settle(open).await?;
+        }
+        let since = self.now_ts() - 24 * 3600;
+        let session = match self
+            .repo
+            .unseen_session(user_id, since)
+            .await
+            .map_err(db_err)?
+        {
+            Some(s) => Some(self.closed_pb(&s).await?),
+            None => None,
+        };
+        Ok(pb::UnseenSessionResponse { session })
+    }
+
+    /// The owner has seen how this session ended (older unseen ones count as seen too).
+    pub async fn mark_session_seen(
+        &self,
+        user_id: &str,
+        id: &str,
+    ) -> Result<pb::MarkSessionSeenResponse, Status> {
+        let s = self.own_session(user_id, id).await?;
+        if is_open(&s) {
+            return Err(Status::failed_precondition("the session is still running"));
+        }
+        self.repo
+            .mark_seen(user_id, s.ended_at)
+            .await
+            .map_err(db_err)?;
+        Ok(pb::MarkSessionSeenResponse {})
     }
 
     pub async fn get_prefs(&self, user_id: &str) -> Result<pb::FocusPrefs, Status> {
@@ -385,7 +458,6 @@ impl FocusBiz {
     ) -> Result<pb::ListSessionsResponse, Status> {
         let scope = self.scope(user_id, &r.org_id).await?;
         let (from, to) = validate::window(&r.from, &r.to)?;
-        let now = self.now_ts();
         let mut sessions = Vec::new();
         for s in self
             .repo
@@ -398,7 +470,7 @@ impl FocusBiz {
             } else {
                 s
             };
-            sessions.push(session_to_pb(&s, now));
+            sessions.push(self.to_pb(&s));
         }
         Ok(pb::ListSessionsResponse { sessions })
     }
@@ -518,22 +590,43 @@ mod tests {
             group_key: "home".into(),
             strict: false,
             end_reason: String::new(),
+            pauses: 0,
+            seen: false,
         }
     }
 
     #[test]
     fn settles_overdue_and_stale_sessions() {
         let r = row("running");
-        assert!(settled(&r, 2_000).is_none());
-        let done = settled(&r, 99_999).unwrap();
+        assert!(settled(&r, 2_000, None).is_none());
+        let done = settled(&r, 99_999, None).unwrap();
         assert_eq!((done.status.as_str(), done.ended_at), ("done", 2_500));
         let mut p = row("paused");
         p.paused_at = 1_600;
-        assert!(settled(&p, 1_600 + 3_600).is_none());
-        let done = settled(&p, 1_600 + 12 * 3_600).unwrap();
+        assert!(settled(&p, 1_600 + 3_600, None).is_none());
+        let done = settled(&p, 1_600 + 12 * 3_600, None).unwrap();
         assert_eq!((done.ended_at, done.paused_at), (1_600, 0));
         assert_eq!(times(&done).elapsed(0), 600);
-        assert!(settled(&row("done"), 99_999).is_none());
+        assert!(settled(&row("done"), 99_999, None).is_none());
+    }
+
+    #[test]
+    fn a_limited_pause_resumes_by_itself() {
+        let mut p = row("paused");
+        p.paused_at = 1_600;
+        // Under the limit: nothing changes.
+        assert!(settled(&p, 1_600 + 299, Some(300)).is_none());
+        // Over it: resumed, counting exactly the allowed pause.
+        let r = settled(&p, 1_600 + 400, Some(300)).unwrap();
+        assert_eq!(
+            (r.status.as_str(), r.paused_at, r.paused_seconds),
+            ("running", 0, 300)
+        );
+        assert_eq!(times(&r).elapsed(2_400), 2_400 - 1_000 - 300);
+        // Long gone: resumed and then finished at its planned end (1_000 + 300 + 1_500).
+        let done = settled(&p, 99_999, Some(300)).unwrap();
+        assert_eq!((done.status.as_str(), done.ended_at), ("done", 2_800));
+        assert_eq!(done.end_reason, "auto");
     }
 
     #[test]

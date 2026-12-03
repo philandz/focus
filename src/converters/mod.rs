@@ -2,6 +2,7 @@
 
 use chrono::NaiveDate;
 
+use crate::manager::biz::city;
 use crate::manager::biz::timer::SessionTimes;
 use crate::manager::repository::{BuildingRow, CheckinRow, HabitRow, SessionRow};
 use crate::pb::service::focus as pb;
@@ -10,7 +11,8 @@ pub fn fmt_date(d: NaiveDate) -> String {
     d.format("%Y-%m-%d").to_string()
 }
 
-pub fn session_to_pb(s: &SessionRow, now: i64) -> pb::Session {
+/// `limited`: the city's pause limit applies (city on, focus session).
+pub fn session_to_pb(s: &SessionRow, now: i64, limited: bool) -> pb::Session {
     let t = SessionTimes {
         planned_minutes: s.planned_minutes,
         started_at: s.started_at,
@@ -39,6 +41,16 @@ pub fn session_to_pb(s: &SessionRow, now: i64) -> pb::Session {
         strict: s.strict,
         end_reason: s.end_reason.clone(),
         building: None,
+        pauses_left: if limited {
+            (city::MAX_PAUSES - s.pauses).max(0)
+        } else {
+            -1
+        },
+        pause_resumes_at: if limited && s.paused_at > 0 {
+            s.paused_at + city::MAX_PAUSE_SECONDS
+        } else {
+            0
+        },
     }
 }
 

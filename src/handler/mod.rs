@@ -166,6 +166,26 @@ impl FocusService for FocusHandler {
         ))
     }
 
+    async fn get_unseen_session(
+        &self,
+        r: Request<pb::GetUnseenSessionRequest>,
+    ) -> Result<Response<pb::UnseenSessionResponse>, Status> {
+        let user = user_id_from_metadata(r.metadata())?;
+        Ok(Response::new(self.biz.unseen_session(&user).await?))
+    }
+
+    async fn mark_session_seen(
+        &self,
+        r: Request<pb::SessionIdRequest>,
+    ) -> Result<Response<pb::MarkSessionSeenResponse>, Status> {
+        let user = user_id_from_metadata(r.metadata())?;
+        Ok(Response::new(
+            self.biz
+                .mark_session_seen(&user, &r.into_inner().id)
+                .await?,
+        ))
+    }
+
     async fn get_catalog(
         &self,
         r: Request<pb::GetCatalogRequest>,

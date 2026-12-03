@@ -14,6 +14,10 @@ pub const RUIN_GRACE_SECONDS: i64 = 60;
 pub const BLOCK: i32 = 3;
 /// The ruin a given-up session leaves.
 pub const RUIN: &str = "ruin";
+/// Pauses a focus session may take while the city is on, and how long each may last before the
+/// timer resumes by itself (a pause can't be a way around "no early finish").
+pub const MAX_PAUSES: i32 = 1;
+pub const MAX_PAUSE_SECONDS: i64 = 5 * 60;
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct Template {
@@ -225,5 +229,7 @@ mod tests {
         assert_eq!(outcome("focus", "done", 9, 540), Nothing);
         assert_eq!(outcome("short_break", "done", 10, 600), Nothing);
         assert_ne!(seed_of("abc"), seed_of("abd"));
+        // The web draws construction sites with the same seed (web/lib/focus/city/prng.ts).
+        assert_eq!(seed_of("abc"), 0x1a47_e90b);
     }
 }

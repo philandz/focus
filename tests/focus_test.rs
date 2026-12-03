@@ -816,3 +816,180 @@ async fn city_off_keeps_the_old_rules() {
         .unwrap_err();
     assert_eq!(e.code(), Code::FailedPrecondition);
 }
+
+#[tokio::test]
+async fn city_limits_pauses_and_reports_unseen_endings() {
+    let Some(c) = setup_with(true).await else {
+        return;
+    };
+    let id = |s: &pb::Session| s.id.clone();
+
+    // One pause per focus session.
+    let s = c
+        .biz
+        .start_session(&c.member, start(&c.org, 25, ""))
+        .await
+        .unwrap();
+    assert_eq!((s.pauses_left, s.pause_resumes_at), (1, 0));
+    c.now.fetch_add(60, Ordering::SeqCst);
+    let p = c.biz.pause_session(&c.member, &id(&s)).await.unwrap();
+    assert_eq!(p.status, "paused");
+    assert_eq!(p.pauses_left, 0);
+    assert_eq!(p.pause_resumes_at, p.paused_at + 300);
+    // Left paused for 7 minutes: it resumed by itself after 5, counting only those 5.
+    c.now.fetch_add(420, Ordering::SeqCst);
+    let cur = c
+        .biz
+        .current_session(&c.member)
+        .await
+        .unwrap()
+        .session
+        .unwrap();
+    assert_eq!(cur.status, "running");
+    assert_eq!(cur.paused_seconds, 300);
+    assert_eq!(cur.elapsed_seconds, 60 + 120);
+    // No second pause.
+    let e = c.biz.pause_session(&c.member, &id(&s)).await.unwrap_err();
+    assert_eq!(e.code(), Code::FailedPrecondition);
+
+    // Nothing unseen while it runs; once it runs out away from the page, it is.
+    assert!(c
+        .biz
+        .unseen_session(&c.member)
+        .await
+        .unwrap()
+        .session
+        .is_none());
+    c.now.fetch_add(25 * 60, Ordering::SeqCst);
+    let u = c
+        .biz
+        .unseen_session(&c.member)
+        .await
+        .unwrap()
+        .session
+        .unwrap();
+    assert_eq!((u.id.as_str(), u.status.as_str()), (s.id.as_str(), "done"));
+    assert!(u.building.as_ref().is_some_and(|b| b.tier > 0));
+    // Shown once.
+    c.biz.mark_session_seen(&c.member, &u.id).await.unwrap();
+    assert!(c
+        .biz
+        .unseen_session(&c.member)
+        .await
+        .unwrap()
+        .session
+        .is_none());
+    // Someone else can't mark it.
+    let e = c.biz.mark_session_seen(&c.owner, &u.id).await.unwrap_err();
+    assert_eq!(e.code(), Code::NotFound);
+
+    // Giving up by hand is seen at once; strict mode leaving is reported, with its ruin.
+    let g = c
+        .biz
+        .start_session(&c.member, start(&c.org, 25, ""))
+        .await
+        .unwrap();
+    c.now.fetch_add(120, Ordering::SeqCst);
+    c.biz.cancel_session(&c.member, &id(&g)).await.unwrap();
+    assert!(c
+        .biz
+        .unseen_session(&c.member)
+        .await
+        .unwrap()
+        .session
+        .is_none());
+    let l = c
+        .biz
+        .start_session(&c.member, start(&c.org, 25, ""))
+        .await
+        .unwrap();
+    c.now.fetch_add(120, Ordering::SeqCst);
+    c.biz.abandon_session(&c.member, &id(&l)).await.unwrap();
+    let u = c
+        .biz
+        .unseen_session(&c.member)
+        .await
+        .unwrap()
+        .session
+        .unwrap();
+    assert_eq!(u.end_reason, "left");
+    assert_eq!(
+        u.building.as_ref().map(|b| b.template_key.as_str()),
+        Some("ruin")
+    );
+    c.biz.mark_session_seen(&c.member, &u.id).await.unwrap();
+    // Leaving in the first minute leaves nothing, so there is nothing to report.
+    let q = c
+        .biz
+        .start_session(&c.member, start(&c.org, 25, ""))
+        .await
+        .unwrap();
+    c.now.fetch_add(10, Ordering::SeqCst);
+    c.biz.abandon_session(&c.member, &id(&q)).await.unwrap();
+    assert!(c
+        .biz
+        .unseen_session(&c.member)
+        .await
+        .unwrap()
+        .session
+        .is_none());
+
+    // Breaks have no limit and never show up as unseen.
+    let b = c
+        .biz
+        .start_session(
+            &c.member,
+            pb::StartSessionRequest {
+                kind: "short_break".into(),
+                ..start(&c.org, 5, "")
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(b.pauses_left, -1);
+    c.biz.pause_session(&c.member, &id(&b)).await.unwrap();
+    c.biz.resume_session(&c.member, &id(&b)).await.unwrap();
+    c.biz.pause_session(&c.member, &id(&b)).await.unwrap();
+    c.now.fetch_add(3_600, Ordering::SeqCst);
+    let cur = c
+        .biz
+        .current_session(&c.member)
+        .await
+        .unwrap()
+        .session
+        .unwrap();
+    assert_eq!(cur.status, "paused");
+    c.now.fetch_add(13 * 3_600, Ordering::SeqCst);
+    assert!(c
+        .biz
+        .unseen_session(&c.member)
+        .await
+        .unwrap()
+        .session
+        .is_none());
+
+    // Unseen sessions older than a day are not brought up any more.
+    let o = c
+        .biz
+        .start_session(&c.member, start(&c.org, 25, ""))
+        .await
+        .unwrap();
+    c.now.fetch_add(26 * 60, Ordering::SeqCst);
+    assert_eq!(
+        c.biz
+            .unseen_session(&c.member)
+            .await
+            .unwrap()
+            .session
+            .map(|x| x.id),
+        Some(o.id)
+    );
+    c.now.fetch_add(25 * 3_600, Ordering::SeqCst);
+    assert!(c
+        .biz
+        .unseen_session(&c.member)
+        .await
+        .unwrap()
+        .session
+        .is_none());
+}
