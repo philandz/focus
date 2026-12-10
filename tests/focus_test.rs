@@ -60,7 +60,13 @@ impl Ctx {
     }
 }
 
-static MIGRATED: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
+/// The lock serialises the migration. `tokio::sync::OnceCell::get_or_init` does not:
+/// every `#[tokio::test]` gets its own runtime, so several tests can enter the
+/// initialiser at once and run `run_idempotent` concurrently. sqlx locking is off
+/// in that helper, so two migrators race and the second one's ALTER fails with
+/// "Duplicate column name", so the columns it was adding never land.
+static MIGRATE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static MIGRATED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// "Now" starts at 2026-12-02 09:00 in Vietnam (02:00 UTC).
 async fn setup() -> Option<Ctx> {
@@ -72,11 +78,14 @@ async fn setup_with(city: bool) -> Option<Ctx> {
         eprintln!("DATABASE_URL not set: skipping focus integration tests");
         return None;
     };
-    MIGRATED
-        .get_or_init(|| async {
+    // Migrate once, under the lock, so only one migrator touches the schema.
+    if !MIGRATED.load(std::sync::atomic::Ordering::Relaxed) {
+        let _guard = MIGRATE_LOCK.lock().await;
+        if !MIGRATED.load(std::sync::atomic::Ordering::Relaxed) {
             FocusRepository::new(&url).await.expect("migrate");
-        })
-        .await;
+            MIGRATED.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
     let repo = FocusRepository::from_pool(sqlx::MySqlPool::connect(&url).await.unwrap());
     let orgs = Arc::new(FakeOrgs::default());
     let id = || uuid::Uuid::new_v4().to_string();
