@@ -78,6 +78,8 @@ async fn setup_with(city: bool) -> Option<Ctx> {
         eprintln!("DATABASE_URL not set: skipping focus integration tests");
         return None;
     };
+    // Repository errors are logged, the caller only sees "database error": show the log.
+    let _ = tracing_subscriber::fmt().with_test_writer().try_init();
     // Migrate once, under the lock, so only one migrator touches the schema.
     if !MIGRATED.load(std::sync::atomic::Ordering::Relaxed) {
         let _guard = MIGRATE_LOCK.lock().await;
